@@ -1,0 +1,471 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Escadas e Escorregadores 3D</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Lilita+One&family=Nunito:wght@500;700;900&display=swap">
+<style>
+:root{--bg:#14213d;--fg:#f6f3ff;--accent:#ffc93c;--ink:#1a1530;--panel:#1d2f55;--panel2:#27406f;
+--display:"Lilita One","Arial Rounded MT Bold",system-ui,sans-serif;--body:Nunito,system-ui,sans-serif;color-scheme:dark;
+box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html{height:100%;scroll-padding-top:env(safe-area-inset-top,0px)}
+body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:500 14px/1.4 var(--body);overflow:hidden}
+#app{height:100%;padding:12px max(12px,env(safe-area-inset-right,0px)) 12px max(12px,env(safe-area-inset-left,0px))}
+#stage{position:relative;width:100%;height:100%;border-radius:20px;overflow:hidden;background:radial-gradient(circle at 50% 38%,#3a5ea8,#16254a 78%)}
+canvas#gl{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none}
+#banner{position:absolute;left:50%;top:14px;transform:translate(-50%,-14px) scale(.9);background:var(--accent);color:var(--ink);font:400 19px/1.25 var(--display);padding:8px 18px;border-radius:30px;opacity:0;pointer-events:none;transition:.28s cubic-bezier(.3,1.6,.5,1);text-align:center;width:max-content;max-width:92%;box-shadow:0 6px 18px #0006}
+#banner.on{opacity:1;transform:translate(-50%,0) scale(1)}
+
+/* único controle do jogo: botão Girar no meio */
+#roll{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%) scale(.5);opacity:0;pointer-events:none;
+ display:flex;flex-direction:column;align-items:center;gap:2px;min-width:200px;padding:16px 40px 14px;border-radius:999px;border:6px solid var(--pc,#fff);
+ background:linear-gradient(#ffd95e,#ffb703);color:var(--ink);cursor:pointer;
+ box-shadow:0 14px 34px #000a,inset 0 -6px 0 #0002,inset 0 4px 0 #fff6;
+ transition:transform .35s cubic-bezier(.3,1.7,.5,1),opacity .2s}
+#roll span{font:400 40px/1 var(--display);letter-spacing:1px}
+#roll small{font:900 13px/1.2 var(--body);opacity:.75}
+#roll.show{opacity:1;pointer-events:auto;transform:translate(-50%,-50%) scale(1);animation:pulse 1.5s ease-in-out infinite}
+#roll.show:hover{filter:brightness(1.08)}
+#roll.show:active{transform:translate(-50%,-50%) scale(.94);animation:none}
+@keyframes pulse{50%{transform:translate(-50%,-50%) scale(1.07)}}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #fff;outline-offset:3px}
+
+#menu{position:fixed;inset:0;background:#0b1226d9;display:grid;place-items:center;padding:16px;z-index:20;overflow:auto}
+.box{background:var(--panel);border-radius:16px;padding:20px;width:min(430px,100%);display:flex;flex-direction:column;gap:10px}
+h1{font:400 26px/1.1 var(--display);margin:0;color:var(--accent)}
+.row{display:grid;grid-template-columns:14px minmax(0,1fr) 130px;gap:8px;align-items:center}
+.dot{width:14px;height:14px;border-radius:50%}
+input,select{font:700 14px var(--body);background:#101c39;color:var(--fg);border:1px solid #3d5a92;border-radius:8px;padding:8px;min-width:0;width:100%}
+#start{font:400 20px var(--display);background:var(--accent);color:var(--ink);border:0;border-radius:10px;padding:10px 12px;cursor:pointer}
+#err{color:#ff9aa8;font-weight:700}
+</style>
+</head>
+<body>
+<div id="app">
+  <main id="stage">
+    <canvas id="gl" aria-label="Tabuleiro 3D"></canvas>
+    <div id="banner" role="status" aria-live="polite"></div>
+    <button id="roll" disabled><span>Girar</span><small></small></button>
+  </main>
+</div>
+
+<div id="menu"><div class="box">
+  <h1>Quem vai jogar?</h1>
+  <div id="rows"></div>
+  <div id="err" hidden>Escolha pelo menos 2 jogadores.</div>
+  <button id="start">Começar partida</button>
+</div></div>
+
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+/* ---------- matemática ---------- */
+const mul=(a,b)=>{const o=new Float32Array(16);for(let c=0;c<4;c++)for(let r=0;r<4;r++)o[c*4+r]=a[r]*b[c*4]+a[4+r]*b[c*4+1]+a[8+r]*b[c*4+2]+a[12+r]*b[c*4+3];return o};
+const T=(x,y,z)=>new Float32Array([1,0,0,0,0,1,0,0,0,0,1,0,x,y,z,1]);
+const S=(x,y,z)=>new Float32Array([x,0,0,0,0,y,0,0,0,0,z,0,0,0,0,1]);
+function R(ax,ay,az,a){const l=Math.hypot(ax,ay,az)||1,x=ax/l,y=ay/l,z=az/l,c=Math.cos(a),s=Math.sin(a),t=1-c;
+ return new Float32Array([t*x*x+c,t*x*y+s*z,t*x*z-s*y,0,t*x*y-s*z,t*y*y+c,t*y*z+s*x,0,t*x*z+s*y,t*y*z-s*x,t*z*z+c,0,0,0,0,1])}
+const chain=(...m)=>m.reduce(mul);
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+const norm=a=>{const l=Math.hypot(...a)||1;return[a[0]/l,a[1]/l,a[2]/l]};
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const hex=h=>[(h>>16&255)/255,(h>>8&255)/255,(h&255)/255];
+
+/* ---------- WebGL ---------- */
+const cv=$("gl");
+const gl=cv.getContext("webgl",{alpha:true,antialias:true});
+if(!gl){$("banner").textContent="Seu navegador não suporta WebGL.";$("banner").className="on"}
+const VS=`attribute vec3 p,n;attribute vec2 u;uniform mat4 VP,M;varying vec3 N,W;varying vec2 U;
+void main(){vec4 w=M*vec4(p,1.);W=w.xyz;N=mat3(M[0].xyz,M[1].xyz,M[2].xyz)*(n/vec3(dot(M[0].xyz,M[0].xyz),dot(M[1].xyz,M[1].xyz),dot(M[2].xyz,M[2].xyz)));U=u;gl_Position=VP*w;}`;
+const FS=`precision mediump float;varying vec3 N,W;varying vec2 U;uniform vec4 C;uniform sampler2D tx;uniform float useT,unlit;uniform vec3 eye;
+void main(){vec4 c=C;if(useT>.5)c*=texture2D(tx,U);if(unlit<.5){vec3 n=normalize(N),v=normalize(eye-W);if(dot(n,v)<0.)n=-n;
+vec3 l=normalize(vec3(-.45,1.,.35));float d=max(dot(n,l),0.);float s=pow(max(dot(reflect(-l,n),v),0.),24.);c.rgb=c.rgb*(.48+.2*n.y+.46*d)+s*.22;}gl_FragColor=vec4(c.rgb*c.a,c.a);}`;
+function shader(t,src){const s=gl.createShader(t);gl.shaderSource(s,src);gl.compileShader(s);if(!gl.getShaderParameter(s,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(s));return s}
+const prog=gl.createProgram();gl.attachShader(prog,shader(gl.VERTEX_SHADER,VS));gl.attachShader(prog,shader(gl.FRAGMENT_SHADER,FS));gl.linkProgram(prog);gl.useProgram(prog);
+const A={p:gl.getAttribLocation(prog,"p"),n:gl.getAttribLocation(prog,"n"),u:gl.getAttribLocation(prog,"u")};
+const U={};["VP","M","C","tx","useT","unlit","eye"].forEach(k=>U[k]=gl.getUniformLocation(prog,k));
+function mesh(v){const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(v),gl.STATIC_DRAW);return{b,n:v.length/8}}
+const quad=(v,a,b,c,d,na,nb=na,nc=na,nd=na,uv=[[0,0],[1,0],[1,1],[0,1]])=>{[[a,na,0],[b,nb,1],[c,nc,2],[a,na,0],[c,nc,2],[d,nd,3]].forEach(([p,n,i])=>v.push(...p,...n,...uv[i]))};
+function boxGeo(){const v=[];[[[0,0,1],[1,0,0],[0,1,0]],[[0,0,-1],[-1,0,0],[0,1,0]],[[1,0,0],[0,0,-1],[0,1,0]],[[-1,0,0],[0,0,1],[0,1,0]],[[0,1,0],[1,0,0],[0,0,-1]],[[0,-1,0],[1,0,0],[0,0,1]]].forEach(([n,a,b])=>{
+ const q=(i,j)=>[0,1,2].map(k=>(n[k]+a[k]*i+b[k]*j)*.5);quad(v,q(-1,-1),q(1,-1),q(1,1),q(-1,1),n)});return mesh(v)}
+function latheGeo(profile,seg=24){const v=[];for(let i=0;i<profile.length-1;i++){const[r1,y1]=profile[i],[r2,y2]=profile[i+1],l=Math.hypot(r2-r1,y2-y1)||1,nr=(y2-y1)/l,ny=(r1-r2)/l;
+ for(let j=0;j<seg;j++){const a=j/seg*6.2832,b=(j+1)/seg*6.2832,P=(r,y,t)=>[Math.cos(t)*r,y,Math.sin(t)*r],N=t=>[Math.cos(t)*nr,ny,Math.sin(t)*nr];
+ quad(v,P(r1,y1,a),P(r1,y1,b),P(r2,y2,b),P(r2,y2,a),N(a),N(b),N(b),N(a))}}return mesh(v)}
+const BOX=boxGeo();
+const SPH=latheGeo(Array.from({length:13},(_,i)=>{const a=-Math.PI/2+i/12*Math.PI;return[Math.cos(a),Math.sin(a)]}));
+const CYL=latheGeo([[0,0],[1,0],[1,1],[0,1]]);
+const PAWN=latheGeo([[0,0],[.24,0],[.25,.07],[.17,.11],[.09,.34],[.07,.4],[.13,.43],[0,.45]]);
+const RING=latheGeo([[.8,0],[1,0],[.9,.25],[.8,0]],32);
+const PLANE=(()=>{const v=[];quad(v,[-.5,0,.5],[.5,0,.5],[.5,0,-.5],[-.5,0,-.5],[0,1,0],[0,1,0],[0,1,0],[0,1,0],[[0,1],[1,1],[1,0],[0,0]]);return mesh(v)})();
+/* faixa/tubo ao longo de uma curva, com seção transversal em pontos [lado,altura] */
+function sweep(curve,section,seg=48){const v=[],frames=[];for(let i=0;i<=seg;i++){const t=i/seg,p=curve(t),d=norm(sub(curve(Math.min(1,t+.01)),curve(Math.max(0,t-.01))));
+ const side=norm(cross(d,[0,1,0])),up=cross(side,d);frames.push(section.map(([s,h])=>[0,1,2].map(k=>p[k]+side[k]*s+up[k]*h)))}
+ for(let i=0;i<seg;i++)for(let j=0;j<section.length-1;j++){const a=frames[i][j],b=frames[i][j+1],c=frames[i+1][j+1],d=frames[i+1][j];quad(v,a,b,c,d,norm(cross(sub(b,a),sub(d,a))))}return mesh(v)}
+const circleSec=r=>Array.from({length:9},(_,i)=>[Math.cos(i/8*6.2832)*r,Math.sin(i/8*6.2832)*r]);
+function draw(m,M,color,o={}){const a=o.a??1;gl.bindBuffer(gl.ARRAY_BUFFER,m.b);
+ gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,32,0);gl.vertexAttribPointer(A.n,3,gl.FLOAT,false,32,12);gl.vertexAttribPointer(A.u,2,gl.FLOAT,false,32,24);
+ gl.uniformMatrix4fv(U.M,false,M);gl.uniform4f(U.C,color[0],color[1],color[2],a);gl.uniform1f(U.useT,o.tex?1:0);gl.uniform1f(U.unlit,o.unlit?1:0);
+ if(o.tex)gl.bindTexture(gl.TEXTURE_2D,o.tex);gl.drawArrays(gl.TRIANGLES,0,m.n)}
+Object.values(A).forEach(a=>gl.enableVertexAttribArray(a));
+
+/* ---------- dados do jogo ---------- */
+const COL=[0xff4d6d,0x2ec4ff,0x4ade5c,0xb76bff], CSS=COL.map(c=>"#"+c.toString(16).padStart(6,"0"));
+const NAMES=["Rubi","Safira","Jade","Ametista"];
+const SPEC={
+ chest:{c:"#ff9f1c",n:"Baú",q:6},
+ swap:{c:"#f15bb5",n:"Troca",q:3},
+ ice:{c:"#8fd8ff",n:"Gelo",q:3},
+ bomb:{c:"#5b6573",n:"Bomba",q:2},
+ rocket:{c:"#ef476f",n:"Foguete",q:3},
+ again:{c:"#2ec4b6",n:"Dado extra",q:3}};
+
+let G=null, links=[], specials={}, parts=[], shake=0, boardDrop=1, speed=1, muted=false, tilt=1, gid=0;
+const dice=[{v:1,vis:true,M:null,x:0,z:0,y:.4,sc:1}];
+
+const xz=n=>{if(n<1)return[-5.9,4.5];const i=n-1,r=Math.floor(i/10),c=i%10;return[(r%2?9-c:c)-4.5,4.5-r]};
+const rowOf=n=>Math.floor((n-1)/10);
+const rnd=n=>Math.floor(Math.random()*n);
+const smooth=t=>t*t*(3-2*t);
+
+/* ---------- escadas e escorregadores ---------- */
+const ptSeg=(p,a,b)=>{const dx=b[0]-a[0],dz=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dz)/(dx*dx+dz*dz||1)));return Math.hypot(p[0]-a[0]-dx*t,p[1]-a[1]-dz*t)};
+const segGap=(a,b,c,d)=>{let m=99;for(let i=0;i<=10;i++){const t=i/10;m=Math.min(m,ptSeg([a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t],c,d),ptSeg([c[0]+(d[0]-c[0])*t,c[1]+(d[1]-c[1])*t],a,b))}return m};
+function makeLinks(avoid){
+ const used=new Set([1,100,...avoid]),out=[],block=[...used].filter(n=>n>=1).map(xz);
+ const add=up=>{for(let k=0;k<700;k++){const lo=2+rnd(88),hi=lo+10+rnd(26);
+  if(hi>99||used.has(lo)||used.has(hi))continue;
+  const a=xz(lo),b=xz(hi);
+  if(Math.abs(a[0]-b[0])>5||Math.hypot(a[0]-b[0],a[1]-b[1])<3.1)continue;
+  if(block.some(c=>ptSeg(c,a,b)<.62&&Math.hypot(c[0]-a[0],c[1]-a[1])>.1&&Math.hypot(c[0]-b[0],c[1]-b[1])>.1))continue;
+  if(out.some(o=>segGap(a,b,xz(o.from),xz(o.to))<1.15))continue;
+  used.add(lo);used.add(hi);out.push(up?{from:lo,to:hi,up}:{from:hi,to:lo,up});return}};
+ for(let i=0;i<6;i++){add(true);add(false)}
+ return out;
+}
+/* Geometria de cada ligação. As pontas ficam fora do centro das casas (0,62 de distância),
+   assim o peão parado nunca encosta na estrutura. */
+function buildLink(l,col){
+ const a=xz(l.from),b=xz(l.to),dx=b[0]-a[0],dz=b[1]-a[1],len=Math.hypot(dx,dz),d=[dx/len,dz/len],px=-d[1],pz=d[0],o=.62,L=len-2*o,th=Math.atan2(d[0],d[1]);
+ const H=l.up?.66:1.05;
+ const h=l.up?s=>H*Math.sin(Math.PI*s):s=>H*Math.pow(1-s,1.6);
+ const wv=l.up?()=>0:s=>Math.sin(s*Math.PI*2)*.3;
+ const pos=s=>{const w=wv(s);return[a[0]+d[0]*(o+L*s)+px*w,h(s),a[1]+d[1]*(o+L*s)+pz*w]};
+ const meshes=[],boxes=[];
+ const box=(g,x,y,z,sx,sy,sz,rot,c)=>boxes.push([g,chain(T(x,y,z),R(0,1,0,rot),S(sx,sy,sz)),c]);
+ const wood=hex(0xe9b872),wood2=hex(0xf7d79b),silver=hex(0xb8c0dd);
+ l.pos=pos;l.len=len;l.n=0;l.tops=null;
+ if(l.up){
+  const n=Math.max(8,Math.floor(L/.2));l.n=n;l.tops=[];
+  for(let i=0;i<n;i++){const s0=i/n,s1=(i+1)/n,top=Math.max(h(s0),h(s1),h((s0+s1)/2),.06),p=pos((s0+s1)/2),tt=Math.min(top,.16);
+   l.tops.push(top);
+   box(BOX,p[0],top-tt/2,p[2],.68,tt,L/n*1.05,th,i%2?wood:wood2);
+   for(const sd of[-.31,.31]){
+    if(i%3===1){if(top>.2)box(CYL,p[0]+px*sd*.85,0,p[2]+pz*sd*.85,.04,top-tt,.04,0,wood);box(CYL,p[0]+px*sd,top-.02,p[2]+pz*sd,.028,.34,.028,0,wood)}}}
+  for(const sd of[-.31,.31])meshes.push([sweep(s=>{const q=pos(s);return[q[0]+px*sd,q[1]+.34,q[2]+pz*sd]},circleSec(.032),40),hex(0xffe8b0)]);
+ }else{
+  meshes.push([sweep(pos,[[-.36,.2],[-.32,.03],[0,-.03],[.32,.03],[.36,.2]],64),hex(col)]);
+  for(const sd of[-.36,.36])meshes.push([sweep(pos,circleSec(.045).map(([x,y])=>[x+sd,y+.2]),64),[1,.97,.9]]);
+  const p0=pos(0),h0=p0[1];
+  box(BOX,p0[0],h0-.06,p0[2],.9,.1,.46,th,hex(0xdde3f5));
+  for(const sx of[-.38,.38])for(const sz of[-.18,.18])box(CYL,p0[0]+px*sx+d[0]*sz,0,p0[2]+pz*sx+d[1]*sz,.05,h0-.1,.05,0,silver);
+  for(const sx of[-.42,.42])box(BOX,p0[0]+px*sx,h0+.08,p0[2]+pz*sx,.05,.18,.46,th,hex(col));
+  for(const s of[.2,.4,.6,.8]){const p=pos(s);if(p[1]>.14)box(CYL,p[0],0,p[2],.05,p[1]-.05,.05,0,silver)}
+ }
+ l.meshes=meshes;l.boxes=boxes;
+ /* pontos usados para o peão passar POR CIMA da estrutura em vez de atravessá-la */
+ l.pts=Array.from({length:33},(_,i)=>{const s=i/32,q=pos(s);
+  if(l.up){const top=l.tops[Math.min(l.n-1,Math.floor(s*l.n))];return[q[0],q[2],top,top-.16]}
+  return[q[0],q[2],q[1]+.03,q[1]-.1]});
+}
+function buildLinks(){
+ links.forEach(l=>l.meshes.forEach(m=>gl.deleteBuffer(m[0].b)));
+ links=makeLinks([...Object.keys(specials).map(Number),...(G?G.p.map(p=>p.pos):[])]);
+ const cols=[0xff5d8f,0x00bbf9,0xff7b00,0x80ed99,0xc77dff,0xffd60a];let si=0;
+ links.forEach(l=>buildLink(l,cols[si++%6]));
+}
+/* altura do chão sob um ponto: o peão sobe na estrutura quando passa por ela */
+function lift(x,z){let y=0;for(const l of links)for(const q of l.pts){const dx=q[0]-x,dz=q[1]-z,dd=dx*dx+dz*dz;
+ if(dd<.3025&&q[3]<.85){const f=Math.min(1,(.55-Math.sqrt(dd))/.2);y=Math.max(y,q[2]*f)}}return y*boardDrop}
+
+/* ---------- textura do tabuleiro ---------- */
+const boardTex=gl.createTexture();
+const mixW=(h,t)=>{const c=hex(parseInt(h.slice(1),16));return"rgb("+c.map(v=>Math.round((v+(1-v)*t)*255)).join(",")+")"};
+const rr=(x,a,b,w,h,r)=>{x.beginPath();x.roundRect?x.roundRect(a,b,w,h,r):x.rect(a,b,w,h)};
+function icon(x,k,cx,cy,sc){x.save();x.translate(cx,cy);x.scale(sc,sc);x.fillStyle=x.strokeStyle=k==="ice"?"#1a3a5c":"#fff";x.lineWidth=5;x.lineCap=x.lineJoin="round";
+ const P=pts=>{x.beginPath();pts.forEach((p,i)=>i?x.lineTo(...p):x.moveTo(...p));x.closePath();x.fill()};
+ const C=(a,b,r,fill)=>{x.beginPath();x.arc(a,b,r,0,6.29);fill?x.fill():x.stroke()};
+ if(k==="chest"){x.fillRect(-19,-4,38,20);x.beginPath();x.arc(0,-6,19,Math.PI,0);x.fill();x.fillStyle="#7a4300";x.fillRect(-4,-9,8,12)}
+ if(k==="swap"){x.fillRect(-18,-11,26,6);P([[6,-18],[20,-8],[6,2]]);x.fillRect(-8,8,26,6);P([[-6,1],[-20,11],[-6,21]])}
+ if(k==="ice")for(let i=0;i<3;i++){x.beginPath();x.moveTo(0,-21);x.lineTo(0,21);x.stroke();x.rotate(Math.PI/3)}
+ if(k==="bomb"){C(-3,5,15,true);x.beginPath();x.moveTo(6,-7);x.quadraticCurveTo(10,-22,19,-17);x.stroke()}
+ if(k==="rocket"){x.rotate(.7);P([[0,-23],[10,-6],[10,10],[18,20],[-18,20],[-10,10],[-10,-6]])}
+ if(k==="again"){x.beginPath();x.rect(-17,-17,34,34);x.stroke();[[-8,-8],[0,0],[8,8]].forEach(p=>C(...p,4,true))}
+ x.restore()}
+function star(x,cx,cy,Rr,r){x.beginPath();for(let i=0;i<10;i++){const a=-Math.PI/2+i*Math.PI/5,rad=i%2?r:Rr;x.lineTo(cx+Math.cos(a)*rad,cy+Math.sin(a)*rad)}x.closePath()}
+function paintBoard(){
+ const Z=2048,s=Z/10,c=document.createElement("canvas");c.width=c.height=Z;const x=c.getContext("2d");
+ const bg=x.createLinearGradient(0,0,Z,Z);bg.addColorStop(0,"#3d2c78");bg.addColorStop(1,"#2a1d58");x.fillStyle=bg;x.fillRect(0,0,Z,Z);
+ const pal=[["#fff6d2","#ffe08a"],["#d2f0ff","#92d4f8"],["#ffdce6","#ffabc4"],["#ddf9d0","#a7e891"]],dark="#3a2a6b";
+ for(let n=1;n<=100;n++){const[wx,wz]=xz(n),px=(wx+4.5)*s,py=(wz+4.5)*s,sp=specials[n],gap=s*.045,w=s-gap*2,r=s*.17;
+  const base=n===100?["#fff0a0","#ffb703"]:n===1?["#b8f5bf","#5fd37a"]:sp?[mixW(SPEC[sp].c,.35),SPEC[sp].c]:pal[(n+rowOf(n))%4];
+  x.fillStyle="rgba(12,6,36,.6)";rr(x,px+gap,py+gap+s*.04,w,w,r);x.fill();
+  const g=x.createLinearGradient(0,py+gap,0,py+gap+w);g.addColorStop(0,base[0]);g.addColorStop(1,base[1]);
+  x.fillStyle=g;rr(x,px+gap,py+gap,w,w-s*.03,r);x.fill();
+  x.strokeStyle="rgba(255,255,255,.7)";x.lineWidth=s*.022;rr(x,px+gap+s*.022,py+gap+s*.022,w-s*.044,w-s*.08,r*.8);x.stroke();
+  const light=sp==="ice";
+  x.fillStyle=sp&&!light?"#fff":dark;x.font=`900 ${s*.26}px Nunito,sans-serif`;x.textAlign="left";x.textBaseline="top";
+  if(sp&&!light){x.shadowColor="rgba(0,0,0,.45)";x.shadowBlur=s*.03;x.shadowOffsetY=s*.015}
+  x.fillText(n,px+gap+s*.1,py+gap+s*.06);x.shadowColor="transparent";x.shadowBlur=0;x.shadowOffsetY=0;
+  if(sp){x.fillStyle=light?"rgba(255,255,255,.45)":"rgba(0,0,0,.2)";x.beginPath();x.arc(px+s*.5,py+s*.52,s*.26,0,6.29);x.fill();
+   icon(x,sp,px+s*.5,py+s*.52,s/102.4*.92);
+   x.fillStyle=light?dark:"#fff";x.font=`900 ${s*.13}px Nunito,sans-serif`;x.textAlign="center";x.textBaseline="alphabetic";x.fillText(SPEC[sp].n.toUpperCase(),px+s*.5,py+s-gap-s*.075)}
+  if(n===1||n===100){x.fillStyle=dark;x.font=`400 ${s*.2}px 'Lilita One',sans-serif`;x.textAlign="center";x.textBaseline="alphabetic";x.fillText(n===1?"INÍCIO":"FIM",px+s*.5,py+s-gap-s*.1);
+   if(n===100){x.fillStyle="#fff";x.strokeStyle="#c27c00";x.lineWidth=s*.02;star(x,px+s*.5,py+s*.5,s*.2,s*.09);x.fill();x.stroke()}}
+ }
+ gl.bindTexture(gl.TEXTURE_2D,boardTex);gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,c);gl.generateMipmap(gl.TEXTURE_2D);
+ gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR);
+ const an=gl.getExtension("EXT_texture_filter_anisotropic");if(an)gl.texParameterf(gl.TEXTURE_2D,an.TEXTURE_MAX_ANISOTROPY_EXT,Math.min(8,gl.getParameter(an.MAX_TEXTURE_MAX_ANISOTROPY_EXT)));
+}
+
+/* ---------- animação ---------- */
+const tweens=new Set();
+const ABORT=Symbol();
+function tween(ms,fn){const g=gid;return new Promise((ok,no)=>tweens.add({t:0,ms,fn,done:()=>g===gid?ok():no(ABORT)}))}
+const wait=ms=>tween(ms,()=>{});
+const ease=t=>t<.5?4*t*t*t:1-Math.pow(-2*t+2,3)/2;
+function burst(x,y,z,color,n=24,pow=2.5){for(let i=0;i<n;i++){const a=Math.random()*6.28,v=Math.random()*pow;
+ parts.push({p:[x,y,z],v:[Math.cos(a)*v,1.5+Math.random()*pow,Math.sin(a)*v],life:1,c:color||hex(COL[rnd(4)]),s:.04+Math.random()*.05})}}
+/* posição de descanso: separa peões na mesma casa */
+function rest(p){const[x,z]=xz(p.pos),same=G.p.filter(q=>q.pos===p.pos);if(same.length<2)return[x,.06,z];
+ const i=same.indexOf(p),o=[[-.2,-.15],[.2,.15],[.2,-.15],[-.2,.15]][i];return[x+o[0],.06,z+o[1]]}
+function settle(ms=220){G.p.forEach(p=>p.yawT=0);const moves=G.p.map(p=>[p,[...p.xyz],rest(p)]);return tween(ms,t=>moves.forEach(([p,a,b])=>p.xyz=a.map((v,i)=>v+(b[i]-v)*ease(t))))}
+async function arc(p,to,h,ms){const a=[...p.xyz],dx=to[0]-a[0],dz=to[2]-a[2];if(Math.hypot(dx,dz)>.05)p.yawT=Math.atan2(dx,dz);
+ await tween(ms,t=>{p.xyz=[a[0]+dx*t,a[1]+(to[1]-a[1])*t+Math.sin(t*Math.PI)*h,a[2]+dz*t];p.sq=1+Math.sin(t*Math.PI*2)*.15});
+ p.sq=.72;burst(to[0],to[1]+.03,to[2],[1,.96,.88],4,.7);
+ tween(300,t=>p.sq=1-.28*Math.exp(-t*5)*Math.cos(t*13)).catch(()=>{});
+}
+async function hop(p,n){p.pos=n;const[x,z]=xz(n);await arc(p,[x,.06,z],.4,200);beep(260+n*4,.05);burst(x,.1,z,hex(COL[p.i]),2,.6)}
+async function walk(p,steps){let dir=1;for(let i=0;i<steps;i++){if(p.pos===100)dir=-1;await hop(p,p.pos+dir)}}
+async function ride(p,l){
+ const s0=l.pos(0),first=[s0[0],l.up?l.tops[0]+.02:s0[1]+.035,s0[2]];
+ p.ride=true;
+ await arc(p,first,l.up?.4:1.0,l.up?250:460);
+ say(l.up?`${p.name} subiu a escada: ${l.from} → ${l.to}`:`${p.name} escorregou: ${l.from} → ${l.to}`);
+ const n=l.up?l.n:10;let last=-1;
+ await tween(l.up?850+l.len*75:950+l.len*110,t=>{
+  const u=l.up?t:smooth(t),q=l.pos(u),q1=l.pos(Math.max(0,u-.02)),q2=l.pos(Math.min(1,u+.02)),hx=q2[0]-q1[0],hz=q2[2]-q1[2],hl=Math.hypot(hx,hz)||1;
+  if(hl>1e-4)p.yawT=Math.atan2(hx,hz);
+  let y;
+  if(l.up){const i=Math.min(n-1,Math.floor(u*n)),f=u*n-i,tp=l.tops;let top=tp[i];if(f<.28&&i>0)top=Math.max(top,tp[i-1]);if(f>.72&&i<n-1)top=Math.max(top,tp[i+1]);
+   y=top+.02+Math.sin(Math.min(1,f*2.2)*Math.PI)*.06;p.lean=.14}
+  else{y=q[1]+.035;p.lean=Math.max(-.2,Math.min(.9,Math.atan2(q1[1]-q2[1],hl)*.9+.08));if(Math.random()<.6)burst(q[0],q[1]+.05,q[2],[1,1,1],1,.4)}
+  p.xyz=[q[0],y,q[2]];
+  const k=Math.floor(u*n);if(k!==last){last=k;beep(l.up?330+k*45:900-k*55,.07)}});
+ p.ride=false;p.lean=0;p.pos=l.to;await arc(p,rest(p),.3,240);
+}
+async function fly(p,n,h=2.6,ms=900){p.pos=n;const to=rest(p),a=[...p.xyz];const dx=to[0]-a[0],dz=to[2]-a[2];if(Math.hypot(dx,dz)>.05)p.yawT=Math.atan2(dx,dz);
+ await tween(ms,t=>{const e=ease(t);p.xyz=[a[0]+(to[0]-a[0])*e,.06+Math.sin(t*Math.PI)*h,a[2]+(to[2]-a[2])*e];p.spin=e*6.283;if(Math.random()<.7)burst(p.xyz[0],p.xyz[1],p.xyz[2],hex(COL[p.i]),1,.5)});p.spin=0;
+ p.sq=.72;burst(to[0],.1,to[2],[1,.96,.88],6,.8);tween(300,t=>p.sq=1-.28*Math.exp(-t*5)*Math.cos(t*13)).catch(()=>{})}
+
+/* ---------- som e texto ---------- */
+let ac=null;
+function beep(f,d=.1,type="triangle"){if(muted)return;try{ac=ac||new AudioContext();const o=ac.createOscillator(),g=ac.createGain();o.type=type;o.frequency.value=f;g.gain.setValueAtTime(.07,ac.currentTime);g.gain.exponentialRampToValueAtTime(.001,ac.currentTime+d);o.connect(g).connect(ac.destination);o.start();o.stop(ac.currentTime+d)}catch(e){}}
+let bt=0;
+function say(msg){const b=$("banner");b.textContent=msg;b.className="on";clearTimeout(bt);bt=setTimeout(()=>b.className="",2600)}
+
+/* ---------- interface: só o botão Girar ---------- */
+function ui(){
+ const b=$("roll");
+ if(!G){b.classList.remove("show");b.disabled=true;return}
+ const cur=G.p[G.turn],can=G.phase==="idle"&&!cur.bot&&!G.over;
+ b.disabled=!(can||G.over);b.classList.toggle("show",can||G.over);
+ b.style.setProperty("--pc",G.over?"#ffffff":CSS[cur.i]);
+ b.firstElementChild.textContent=G.over?"Jogar de novo":"Girar";
+ b.lastElementChild.textContent=G.over?`${cur.name} venceu!`:`Vez de ${cur.name}`;
+}
+
+/* ---------- regras ---------- */
+function blocked(p,what){if(!p.shield)return false;p.shield=false;say(`O escudo de ${p.name} bloqueou ${what}`);burst(p.xyz[0],.5,p.xyz[2],[.6,.9,1],30);beep(900,.25,"sine");return true}
+const orient=[null,[0,1,0,0],[1,0,0,-Math.PI/2],[0,0,1,Math.PI/2],[0,0,1,-Math.PI/2],[1,0,0,Math.PI/2],[1,0,0,Math.PI]];
+async function throwDice(){
+ const v=1+rnd(6);
+ dice.length=0;dice.push({v,vis:true,x:-2.6,z:-.8,y:3.2,M:null,sc:1});const d=dice[0];
+ const sp={ax:[Math.random()+.3,Math.random()-.5,Math.random()+.3],a:14+Math.random()*6,yaw:(Math.random()-.5)*.8};
+ let tick=0;
+ await tween(1000,t=>{const e=1-Math.pow(1-t,3);d.M=chain(R(...sp.ax,sp.a*(1-e)),R(0,1,0,sp.yaw),R(...orient[v]));
+  d.x=-2.6*(1-e)*(1-e);d.z=-.8*(1-e);
+  d.y=.4+Math.abs(Math.cos(t*Math.PI*2.5))*(1-t)*(1-t)*2.8;
+  if(++tick%7===0&&t<.7)beep(150+rnd(200),.04,"square")});
+ beep(520,.12);burst(0,.15,0,[1,.96,.85],10,1.2);return v;
+}
+async function turn(){
+ const p=G.p[G.turn];G.phase="busy";ui();
+ const v=await throwDice();
+ say(`${p.name} tirou ${v}`);
+ await wait(420);
+ await tween(240,t=>dice.forEach(d=>d.sc=1-ease(t)));dice.forEach(d=>d.vis=false);
+ G.extra=false;
+ await walk(p,v);
+ await resolve(p,0);
+ await settle();
+ if(p.pos===100)return win(p);
+ if(G.extra){say(`${p.name} joga de novo`);return begin()}
+ await next();
+}
+async function resolve(p,depth){
+ if(p.pos===100||depth>3)return;
+ const n=p.pos;await settle(140);
+ const l=links.find(l=>l.from===n);
+ if(l){if(l.up||!blocked(p,"o escorregador")){await ride(p,l);return resolve(p,depth+1)}}
+ const s=specials[n];
+ if(s){burst(p.xyz[0],.3,p.xyz[2],hex(parseInt(SPEC[s].c.slice(1),16)),28);beep(700,.18,"sine")}
+ if(s==="again"){G.extra=true;say("Casa Dado extra")}
+ else if(s==="ice"){if(!blocked(p,"o gelo")){p.frozen=true;say(`${p.name} congelou e perde o próximo turno`);beep(1400,.4,"sine")}}
+ else if(s==="rocket"){const d=6+rnd(5);say(`Foguete! ${p.name} voa ${d} casas`);beep(200,.6,"sawtooth");await fly(p,Math.min(99,n+d),3.2,1100);return resolve(p,depth+1)}
+ else if(s==="swap"){const rivals=G.p.filter(q=>q!==p&&q.pos>p.pos);
+  if(rivals.length){const q=rivals.reduce((a,b)=>b.pos>a.pos?b:a);
+   if(!blocked(q,"a troca")){const a=p.pos,b=q.pos;say(`Troca! ${p.name} trocou de lugar com ${q.name}`);await Promise.all([fly(p,b,2.8),fly(q,a,1.6)])}}
+  else say("Troca: ninguém está à frente")}
+ else if(s==="bomb"){say("Bomba! Quem está perto volta 5 casas");shake=.5;beep(60,.7,"sawtooth");const[x,z]=xz(n);burst(x,.4,z,[1,.6,.1],90,4.5);
+  const hit=G.p.filter(q=>q.pos>0&&Math.abs(q.pos-n)<=4).filter(q=>!blocked(q,"a bomba"));
+  await Promise.all(hit.map(q=>fly(q,Math.max(1,q.pos-5),2,800)))}
+ else if(s==="chest"){const cards=[
+   ["avançar 4 casas",async()=>{await walk(p,Math.max(0,Math.min(4,99-p.pos)));await resolve(p,depth+1)}],
+   ["avançar 6 casas",async()=>{await walk(p,Math.max(0,Math.min(6,99-p.pos)));await resolve(p,depth+1)}],
+   ["voltar 3 casas",async()=>{if(!blocked(p,"a carta ruim")){await fly(p,Math.max(1,p.pos-3),1,600);await resolve(p,depth+1)}}],
+   ["um escudo grátis",async()=>{p.shield=true;burst(p.xyz[0],.5,p.xyz[2],[.6,.9,1],30)}],
+   ["jogar mais uma vez",async()=>{G.extra=true}]];
+  const[name,fn]=cards[rnd(cards.length)];say(`Baú de ${p.name}: ${name}`);await wait(700);await fn();return}
+ /* empurrão */
+ if(p.pos>1&&p.pos<100){const others=G.p.filter(q=>q!==p&&q.pos===p.pos);
+  for(const q of others)if(!blocked(q,"o empurrão")){say(`${p.name} empurrou ${q.name} 3 casas para trás`);shake=.2;beep(140,.2,"square");await fly(q,Math.max(1,q.pos-3),1.2,550)}}
+}
+async function next(){
+ do{
+  G.turn=(G.turn+1)%G.p.length;
+  if(G.turn===0){G.round++;if((G.round-1)%4===0)await quake()}
+  const p=G.p[G.turn];
+  if(!p.frozen)break;
+  p.frozen=false;say(`${p.name} está descongelando e passa a vez`);ui();await wait(900);
+ }while(true);
+ return begin();
+}
+async function quake(){
+ say("Terremoto! O tabuleiro está mudando");shake=.8;beep(55,1.2,"sawtooth");
+ await tween(700,t=>boardDrop=1-ease(t));
+ buildLinks();shake=.6;
+ await tween(800,t=>boardDrop=ease(t));
+}
+async function begin(){
+ const p=G.p[G.turn];G.phase="idle";ui();
+ if(p.bot){say(`Vez de ${p.name}`);await wait(1000);await turn()}
+}
+async function win(p){
+ G.over=true;G.phase="over";ui();say(`${p.name} venceu a partida!`);
+ [523,659,784,1047].forEach((f,i)=>setTimeout(()=>beep(f,.3),i*140));
+ for(let i=0;i<9;i++){burst((Math.random()-.5)*8,1,(Math.random()-.5)*8,null,60,4);burst(p.xyz[0],1,p.xyz[2],null,30);await arc(p,[...p.xyz],.9,420)}
+}
+const safe=pr=>pr.catch(e=>{if(e!==ABORT)throw e});
+
+function newBoard(){
+ specials={};const free=Array.from({length:94},(_,i)=>i+4).sort(()=>Math.random()-.5);
+ for(const[k,s]of Object.entries(SPEC))for(let i=0;i<s.q;i++)specials[free.pop()]=k;
+ buildLinks();paintBoard();
+}
+function start(cfg){
+ gid++;tweens.clear();parts=[];G=null;boardDrop=1;
+ newBoard();
+ G={p:cfg.map(c=>({...c,pos:0,shield:false,frozen:false,xyz:[0,0,0],sq:1,scale:1,spin:0,yaw:0,yawT:0,lean:0,ride:false})),turn:0,round:1,phase:"busy",over:false,extra:false};
+ G.p.forEach(p=>p.xyz=rest(p));dice.forEach(d=>d.vis=false);
+ say(`${G.p[0].name} começa`);safe(begin());
+}
+
+/* ---------- menu e botão ---------- */
+$("rows").style.cssText="display:flex;flex-direction:column;gap:8px";
+$("rows").innerHTML=NAMES.map((n,i)=>`<div class="row"><span class="dot" style="background:${CSS[i]}"></span><input id="n${i}" value="${n}" maxlength="12" aria-label="Nome do jogador ${i+1}"><select id="k${i}" aria-label="Tipo do jogador ${i+1}"><option value="h">Pessoa</option><option value="b">Computador</option><option value="x">Não joga</option></select></div>`).join("");
+$("k1").value="h";$("k2").value="x";$("k3").value="x";
+$("start").onclick=()=>{const cfg=[0,1,2,3].filter(i=>$("k"+i).value!=="x").map(i=>({i,name:$("n"+i).value.trim()||NAMES[i],bot:$("k"+i).value==="b"}));
+ $("err").hidden=cfg.length>=2;if(cfg.length<2)return;$("menu").hidden=true;beep(500);start(cfg)};
+$("menu").onclick=e=>{if(e.target===$("menu")&&G)$("menu").hidden=true};
+$("roll").onclick=()=>{if(!G)return;if(G.over){$("menu").hidden=false;return}if(G.phase==="idle"&&!G.p[G.turn].bot)safe(turn())};
+addEventListener("keydown",e=>{
+ if(e.code==="Escape"&&G){$("menu").hidden=!$("menu").hidden;return}
+ if(e.code==="Space"&&$("menu").hidden&&!/BUTTON|INPUT|SELECT|SUMMARY/.test(e.target.tagName)){e.preventDefault();$("roll").click()}});
+
+/* ---------- renderização ---------- */
+let pitch=.55,last=0,time=0;
+function camera(w,h){
+ const asp=w/h,f=1/Math.tan(.3),dir=[0,Math.cos(pitch),Math.sin(pitch)],up=[0,Math.sin(pitch),-Math.cos(pitch)];
+ /* distância mínima que enquadra todos os cantos */
+ let dist=0;for(const x of[-6.7,5.8])for(const z of[-5.9,5.9])for(const y of[0,1.1]){const q=[x+.4,y,z],depth=dot(q,dir);
+  dist=Math.max(dist,depth+Math.abs(q[0])*f/asp/.98,depth+Math.abs(dot(q,up))*f/.96)}
+ const sh=shake*.35,eye=[-.4+Math.sin(time*.35)*.14+(Math.random()-.5)*sh,dir[1]*dist,dir[2]*dist+(Math.random()-.5)*sh];
+ const z=dir,x=[1,0,0],y=up,e=eye;
+ const V=new Float32Array([x[0],y[0],z[0],0,x[1],y[1],z[1],0,x[2],y[2],z[2],0,-dot(x,e),-dot(y,e),-dot(z,e),1]);
+ const near=1,far=100,P=new Float32Array([f/asp,0,0,0,0,f,0,0,0,0,(far+near)/(near-far),-1,0,0,2*far*near/(near-far),0]);
+ gl.uniformMatrix4fv(U.VP,false,mul(P,V));gl.uniform3fv(U.eye,eye);
+}
+const at=(x,y,z,sx,sy,sz)=>mul(T(x,y,z),S(sx,sy,sz));
+function shadow(x,z,r,y=.015){draw(CYL,at(x,y,z,r,.002,r),[0,0,0],{unlit:true,a:.3})}
+const PIPS={1:[[0,0]],2:[[-1,-1],[1,1]],3:[[-1,-1],[0,0],[1,1]],4:[[-1,-1],[-1,1],[1,-1],[1,1]],5:[[-1,-1],[-1,1],[0,0],[1,-1],[1,1]],6:[[-1,-1],[-1,0],[-1,1],[1,-1],[1,0],[1,1]]};
+const RIM=hex(0x8a63e8),GOLD=hex(0xffd166);
+function frame(now){
+ const real=Math.min(.05,(now-last)/1000||0);last=now;const dt=real*speed;time+=real;
+ for(const w of[...tweens]){w.t+=dt*1000;const k=Math.min(1,w.t/w.ms);w.fn(k);if(k===1){tweens.delete(w);w.done()}}
+ pitch+=((tilt?.55:.02)-pitch)*Math.min(1,real*5);shake=Math.max(0,shake-real*.9);
+ const dpr=Math.min(2,devicePixelRatio||1),w=Math.round(cv.clientWidth*dpr),h=Math.round(cv.clientHeight*dpr);
+ if(cv.width!==w||cv.height!==h){cv.width=w;cv.height=h}
+ gl.viewport(0,0,w,h);gl.clearColor(0,0,0,0);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);gl.enable(gl.DEPTH_TEST);gl.enable(gl.BLEND);gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA);
+ camera(w,h||1);
+ /* mesa, base e moldura */
+ draw(BOX,at(-.2,-.68,0,13.6,.02,12.6),[0,0,0],{unlit:true,a:.28});
+ draw(BOX,at(0,-.42,0,11.3,.42,11.3),hex(0x2a1b5e));
+ draw(BOX,at(0,-.13,0,11.1,.24,11.1),hex(0x5b3bb5));
+ draw(PLANE,at(0,0,0,10,1,10),[1,1,1],{tex:boardTex});
+ for(const sg of[-1,1]){
+  draw(BOX,at(0,.04,sg*5.27,11.1,.22,.54),RIM);draw(BOX,at(sg*5.27,.04,0,.54,.22,10),RIM);
+  draw(BOX,at(0,.15,sg*5.02,10.04,.05,.07),GOLD);draw(BOX,at(sg*5.02,.15,0,.07,.05,10),GOLD);
+  for(const sh of[-1,1])draw(SPH,at(sg*5.27,.17,sh*5.27,.3,.24,.3),GOLD)}
+ /* área de largada */
+ {const[sx,sz]=xz(0);draw(BOX,at(sx,-.12,sz,1.0,.24,1.15),hex(0x5b3bb5));draw(BOX,at(sx,.0,sz,.9,.02,1.05),hex(0x7ee08a));
+  draw(RING,chain(T(sx,.02,sz),R(0,1,0,time*.8),S(.42,.2,.42)),[1,1,1],{unlit:true,a:.6})}
+ /* escadas e escorregadores (encolhem durante o terremoto) */
+ const M=at(0,0,0,1,Math.max(.001,boardDrop),1);
+ if(boardDrop>.03)links.forEach(l=>{l.meshes.forEach(([m,c])=>draw(m,M,c));l.boxes.forEach(([g,m,c])=>draw(g,mul(M,m),c))});
+ /* troféu na casa 100 */
+ {const[x,z]=xz(100),y=.55+Math.sin(time*2)*.08;draw(CYL,chain(T(x,y,z),R(0,1,0,time),S(.07,.2,.07)),hex(0xffc93c));draw(SPH,at(x,y+.3,z,.17,.17,.17),hex(0xffd95e))}
+ if(G){G.p.forEach((p,i)=>{
+   let dy=p.yawT-p.yaw;dy=Math.atan2(Math.sin(dy),Math.cos(dy));p.yaw+=dy*Math.min(1,real*16);
+   const[x,y,z]=p.xyz,active=i===G.turn&&!G.over,s=1.2*p.scale,c=hex(COL[p.i]);
+   const lv=lift(x,z),yy=p.ride?y:Math.max(y,lv);
+   const bob=active&&G.phase==="idle"?Math.abs(Math.sin(time*4))*.12:0;
+   const gy=p.ride?yy-.012:lv+.02;
+   shadow(x,z,.3*p.scale*(1-Math.min(.45,Math.max(0,yy-gy)*.35)),gy);
+   const base=chain(T(x,yy+bob,z),R(0,1,0,p.yaw+p.spin),R(1,0,0,p.lean),S(s/Math.sqrt(p.sq),s*p.sq,s/Math.sqrt(p.sq)));
+   draw(PAWN,base,c);draw(SPH,mul(base,at(0,.55,0,.15,.15,.15)),c);
+   for(const e of[-.055,.055]){draw(SPH,mul(base,at(e,.58,.125,.04,.045,.03)),[1,1,1]);draw(SPH,mul(base,at(e,.58,.152,.018,.022,.012)),[.05,.03,.1])}
+   if(p.frozen)draw(BOX,at(x,yy+.48,z,.62,.95,.62),[.7,.92,1],{a:.4});
+   if(active){draw(RING,chain(T(x,yy+.02,z),R(0,1,0,time*3),S(.42,.35,.42)),[1,.85,.2],{unlit:true});
+    draw(SPH,at(x,yy+1.35+Math.sin(time*5)*.08,z,.09,.13,.09),c)}
+   if(p.shield)draw(SPH,at(x,yy+.45,z,.5,.58,.5),[.5,.85,1],{a:.28});
+ })}
+ dice.forEach(d=>{if(!d.vis||!d.M)return;const s=.85*d.sc,base=chain(T(d.x,d.y+.1,d.z),d.M,S(s,s,s));
+  shadow(d.x,d.z,.5*d.sc*(1-Math.min(.4,(d.y-.4)*.1)),.02);draw(BOX,base,[1,.98,.93]);
+  /* faces: 1 em +Y, 6 em -Y, 2 em +Z, 5 em -Z, 3 em +X, 4 em -X */
+  [[1,1,1],[6,1,-1],[2,2,1],[5,2,-1],[3,0,1],[4,0,-1]].forEach(([v,axis,sign])=>PIPS[v].forEach(([a,b])=>{const q=[0,0,0],r=[.09,.09,.09];q[axis]=.5*sign;q[(axis+1)%3]=a*.26;q[(axis+2)%3]=b*.26;r[axis]=.025;
+   draw(SPH,mul(base,at(...q,...r)),v===1?[.9,.15,.3]:[.1,.07,.2])}))});
+ parts=parts.filter(q=>q.life>0);if(parts.length>600)parts.splice(0,parts.length-600);
+ parts.forEach(q=>{q.life-=dt*1.1;q.v[1]-=7*dt;q.p=q.p.map((v,i)=>v+q.v[i]*dt);const s=q.s*Math.max(0,q.life);draw(BOX,chain(T(...q.p),R(1,1,0,q.life*9),S(s*1.6,s*1.6,s*1.6)),q.c,{unlit:true})});
+ requestAnimationFrame(frame);
+}
+newBoard();
+document.fonts&&document.fonts.ready.then(paintBoard);
+ui();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
